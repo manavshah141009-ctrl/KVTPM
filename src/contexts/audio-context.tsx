@@ -174,79 +174,64 @@ function loadAndPlay(
 ): () => void {
   const absoluteSrc = toAbsolute(src);
   let cancelled = false;
-  let cleanupFns: Array<() => void> = [];
 
-  const cleanup = () => cleanupFns.forEach((fn) => fn());
+  el.volume = volume;
 
-  const doPlay = () => {
-    if (cancelled) return;
-    el.volume = volume;
-    void el.play()
-      .then(() => { if (!cancelled) onPlay(); })
-      .catch(() => { if (!cancelled) onFail(); });
-  };
+  // 1. Update src if changed
+  if (el.src !== absoluteSrc) {
+    el.src = absoluteSrc;
+    el.preload = "auto";
+  }
 
-  const seekAndPlay = () => {
-    if (cancelled) return;
-    el.volume = volume;
-
-    if (offsetSec <= 0) {
-      doPlay();
-      return;
-    }
-
-    // Helper: attempt seek, then play
-    const trySeek = () => {
+  // 2. Apply seek as soon as metadata or readyState allows
+  if (offsetSec > 0) {
+    const applySeek = () => {
       if (cancelled) return;
-      if (el.seekable.length > 0) {
-        el.currentTime = Math.min(offsetSec, el.seekable.end(0));
-        const onSeeked = () => { if (!cancelled) doPlay(); };
-        el.addEventListener("seeked", onSeeked, { once: true });
-        cleanupFns.push(() => el.removeEventListener("seeked", onSeeked));
-      } else {
-        // Stream doesn't support seeking — play from beginning with visual offset
-        console.warn("[radio] seekable range empty — playing from start");
-        doPlay();
+      try {
+        if (el.duration && offsetSec < el.duration) {
+          el.currentTime = offsetSec;
+        } else if (el.seekable && el.seekable.length > 0) {
+          el.currentTime = Math.min(offsetSec, el.seekable.end(0));
+        } else {
+          el.currentTime = offsetSec;
+        }
+      } catch (e) {
+        // Ignored, will retry
       }
     };
 
-    // If metadata already loaded, try seeking immediately
     if (el.readyState >= 1) {
-      trySeek();
+      applySeek();
     } else {
-      const onMeta = () => { if (!cancelled) trySeek(); };
-      el.addEventListener("loadedmetadata", onMeta, { once: true });
-      const onCanPlay = () => { if (!cancelled) trySeek(); };
-      el.addEventListener("canplay", onCanPlay, { once: true });
-      cleanupFns.push(
-        () => el.removeEventListener("loadedmetadata", onMeta),
-        () => el.removeEventListener("canplay", onCanPlay),
-      );
+      el.addEventListener("loadedmetadata", applySeek, { once: true });
+      el.addEventListener("canplay", applySeek, { once: true });
     }
-  };
-
-  // Load source only if changed
-  if (el.src !== absoluteSrc) {
-    el.pause();
-    el.src = absoluteSrc;
-    el.preload = "auto";
-    el.load();
   }
 
-  if (el.readyState >= 2) {
-    seekAndPlay();
-  } else {
-    const onCanPlay = () => {
-      cleanupFns = cleanupFns.filter((fn) => fn !== onCanPlay);
-      seekAndPlay();
-    };
-    el.addEventListener("canplay", onCanPlay, { once: true });
-    cleanupFns.push(() => el.removeEventListener("canplay", onCanPlay));
+  // 3. Call play() IMMEDIATELY to preserve user activation gesture
+  const playPromise = el.play();
+  if (playPromise !== undefined) {
+    playPromise
+      .then(() => {
+        if (cancelled) return;
+        onPlay();
+        if (offsetSec > 0 && Math.abs(el.currentTime - offsetSec) > 5) {
+          try {
+            if (el.duration && offsetSec < el.duration) {
+              el.currentTime = offsetSec;
+            }
+          } catch (e) {}
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.warn("[audio] play error:", err?.message || err);
+        onFail();
+      });
   }
 
   return () => {
     cancelled = true;
-    cleanup();
   };
 }
 
@@ -372,99 +357,97 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     if (!radioTracks.length || !startEpoch) return;
     autoPlayTriedRef.current = true;
 
-    const timer = setTimeout(() => {
-      if (blockAutoPlayRef.current) return; // Blocked by Live Priority
+    if (blockAutoPlayRef.current) return; // Blocked by Live Priority
 
-      setIsSyncedRadio(true);
-      isSyncedRef.current = true;
+    setIsSyncedRadio(true);
+    isSyncedRef.current = true;
 
-      const pos = calcRadioPosition(
-        radioTracksRef.current,
-        startEpochRef.current!,
-        totalDurationRef.current
-      );
-      if (!pos) return;
+    const pos = calcRadioPosition(
+      radioTracksRef.current,
+      startEpochRef.current!,
+      totalDurationRef.current
+    );
+    if (!pos) return;
 
-      setRadioPosition(pos);
-      setCurrentIndex(pos.trackIdx);
+    setRadioPosition(pos);
+    setCurrentIndex(pos.trackIdx);
 
-      const track = radioTracksRef.current[pos.trackIdx];
-      const src = resolveAudioUrl(track.audioUrl);
-      const absoluteSrc = toAbsolute(src);
+    const track = radioTracksRef.current[pos.trackIdx];
+    const src = resolveAudioUrl(track.audioUrl);
+    const absoluteSrc = toAbsolute(src);
 
-      const el = audioRef.current;
-      if (!el) return;
+    const el = audioRef.current;
+    if (!el) return;
 
-      // Set src & load
-      if (el.src !== absoluteSrc) {
-        el.src = absoluteSrc;
-        el.preload = "auto";
-        el.load();
-      }
-      el.volume = volumeRef.current;
+    // Set src & volume
+    if (el.src !== absoluteSrc) {
+      el.src = absoluteSrc;
+      el.preload = "auto";
+    }
+    el.volume = volumeRef.current;
 
-      // Attempt play (with correct seek)
-      const tryPlay = () => {
-        if (el.seekable.length > 0 && pos.offsetSec > 0) {
-          el.currentTime = Math.min(pos.offsetSec, el.seekable.end(0));
-        }
-        void el.play()
-          .then(() => {
-            setPlaying(true);
-            setNeedsGesture(false);
-          })
-          .catch(() => {
-            // Browser blocked autoplay — show "tap to play" prompt
-            setNeedsGesture(true);
-          });
+    // Apply offset when ready
+    if (pos.offsetSec > 0) {
+      const applySeek = () => {
+        try {
+          if (el.duration && pos.offsetSec < el.duration) {
+            el.currentTime = pos.offsetSec;
+          } else if (el.seekable && el.seekable.length > 0) {
+            el.currentTime = Math.min(pos.offsetSec, el.seekable.end(0));
+          } else {
+            el.currentTime = pos.offsetSec;
+          }
+        } catch (e) {}
       };
-
-      if (el.readyState >= 2) {
-        tryPlay();
+      if (el.readyState >= 1) {
+        applySeek();
       } else {
-        el.addEventListener("canplay", tryPlay, { once: true });
+        el.addEventListener("loadedmetadata", applySeek, { once: true });
+        el.addEventListener("canplay", applySeek, { once: true });
       }
-    }, 600);
+    }
 
-    return () => clearTimeout(timer);
+    // Direct synchronous play attempt
+    const p = el.play();
+    if (p !== undefined) {
+      p.then(() => {
+        setPlaying(true);
+        setNeedsGesture(false);
+      }).catch((err) => {
+        console.warn("[radio] direct autoplay prevented by browser policy:", err?.message || err);
+        setPlaying(false);
+        setNeedsGesture(true);
+      });
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [radioTracks, startEpoch]);
 
-  // ── First-gesture: play when user first interacts ───────────────────────
+  // ── First-gesture: play when user first interacts anywhere ───────────────
   useEffect(() => {
     if (!needsGesture) return;
-    const handler = () => {
+    const handler = (e: Event) => {
       setNeedsGesture(false);
-      // Re-calculate position at gesture time so we're accurate
-      const rt    = radioTracksRef.current;
-      const epoch = startEpochRef.current;
-      const total = totalDurationRef.current;
-      if (!rt.length || !epoch || !total) return;
-      const pos = calcRadioPosition(rt, epoch, total);
-      if (!pos) return;
-      const el = audioRef.current;
-      if (!el) return;
-      const src = toAbsolute(resolveAudioUrl(rt[pos.trackIdx].audioUrl));
-      if (el.src !== src) {
-        el.src = src;
-        el.preload = "auto";
-        el.load();
+      if (isPlayingRef.current) return;
+
+      // If user clicked a button or link, let its dedicated handler execute
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("button, a, input, select, textarea")) {
+        return;
       }
-      el.volume = volumeRef.current;
-      if (el.seekable.length > 0 && pos.offsetSec > 0) {
-        el.currentTime = Math.min(pos.offsetSec, el.seekable.end(0));
-      }
-      void el.play().then(() => setPlaying(true));
+
+      // User clicked/tapped anywhere else on the document → start radio!
+      syncAndPlay();
     };
-    document.addEventListener("click",     handler, { once: true });
-    document.addEventListener("touchend",  handler, { once: true });
-    document.addEventListener("keydown",   handler, { once: true });
+
+    window.addEventListener("pointerdown", handler, { once: true });
+    window.addEventListener("touchend",   handler, { once: true });
+    window.addEventListener("keydown",    handler, { once: true });
     return () => {
-      document.removeEventListener("click",    handler);
-      document.removeEventListener("touchend", handler);
-      document.removeEventListener("keydown",  handler);
+      window.removeEventListener("pointerdown", handler);
+      window.removeEventListener("touchend",   handler);
+      window.removeEventListener("keydown",    handler);
     };
-  }, [needsGesture]);
+  }, [needsGesture, syncAndPlay]);
 
   // ── Persist volume ──────────────────────────────────────────────────────
   useEffect(() => {
@@ -526,7 +509,9 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       el.pause();
       setPlaying(false);
     } else {
-      if (isSyncedRef.current) {
+      if (isSyncedRef.current || (tracksRef.current.length === 0 && radioTracksRef.current.length > 0)) {
+        setIsSyncedRadio(true);
+        isSyncedRef.current = true;
         syncAndPlay();
         return;
       }
@@ -545,7 +530,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
    * toggleRadio — Tune In / Stop. Must be called inside a user gesture.
    */
   const toggleRadio = useCallback(() => {
-    if (isSyncedRef.current) {
+    if (isPlayingRef.current && isSyncedRef.current) {
       // Stop
       if (cancelRef.current) { cancelRef.current(); cancelRef.current = null; }
       audioRef.current?.pause();
@@ -631,7 +616,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     if (!isSyncedRadio) return;
     const id = setInterval(() => {
       const el = audioRef.current;
-      if (!el || !isSyncedRef.current || !isPlayingRef.current) return;
+      if (!el || !isSyncedRef.current) return;
       const rt    = radioTracksRef.current;
       const epoch = startEpochRef.current;
       const total = totalDurationRef.current;
@@ -644,18 +629,18 @@ export function AudioProvider({ children }: { children: ReactNode }) {
 
       setRadioPosition(pos);
 
-      if (targetTrack.id !== currentTrack?.id) {
-        // Track boundary crossed — load next track
+      // Only force track change if not actively playing or severe desync
+      if (targetTrack.id !== currentTrack?.id && !isPlayingRef.current) {
         syncAndPlay();
-      } else {
-        // Correct time drift > 4 s
+      } else if (isPlayingRef.current && el.seekable.length > 0) {
+        // Correct time drift only if significant (> 20s) to avoid micro-stutters
         const drift = Math.abs(el.currentTime - pos.offsetSec);
-        if (drift > 4) {
+        if (drift > 20 && pos.offsetSec < el.seekable.end(0)) {
           console.log(`[radio] correcting drift of ${drift.toFixed(1)}s`);
-          el.currentTime = Math.min(pos.offsetSec, el.seekable.end?.(0) ?? pos.offsetSec);
+          el.currentTime = pos.offsetSec;
         }
       }
-    }, 30_000);   // every 30 s instead of 60 s
+    }, 30_000);
     return () => clearInterval(id);
   }, [isSyncedRadio, syncAndPlay]);
 
@@ -668,17 +653,16 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       const total = totalDurationRef.current;
       if (rt.length && epoch) {
         const newPos = calcRadioPosition(rt, epoch, total);
-        const oldPos = radioPositionRef.current;
-        
-        if (newPos && oldPos && newPos.trackIdx !== oldPos.trackIdx) {
-          // Track changed during the 1s interval (e.g., Hard Break or normal boundary missed by drift checker)
-          console.log(`[radio] Track changed via ticker to index ${newPos.trackIdx}`);
+        if (newPos) {
           radioPositionRef.current = newPos;
           setRadioPosition(newPos);
-          syncAndPlay();
-        } else {
-          radioPositionRef.current = newPos;
-          setRadioPosition(newPos);
+          // If paused/stopped and track changed on the wall clock, sync the index
+          if (!isPlayingRef.current) {
+            const oldPos = radioPositionRef.current;
+            if (oldPos && newPos.trackIdx !== oldPos.trackIdx) {
+              syncAndPlay();
+            }
+          }
         }
       }
     }, 1000);
@@ -725,7 +709,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={value}>
       {/* preload="auto" so the browser buffers the stream immediately */}
-      <audio ref={audioRef} preload="auto" className="hidden" crossOrigin="anonymous" />
+      <audio ref={audioRef} preload="auto" className="hidden" />
       {children}
     </Ctx.Provider>
   );

@@ -15,7 +15,7 @@ import { AnimatePresence, motion } from "framer-motion";
 export function ShellLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const isAdmin = pathname.startsWith("/admin");
-  const { tracks, current, radioTracks, needsGesture, toggleRadio, isSyncedRadio } = useAudio();
+  const { tracks, current, radioTracks, needsGesture, toggleRadio, isSyncedRadio, isPlaying } = useAudio();
   const { tr } = useLanguage();
   const showPlayer = tracks.length > 0 || Boolean(current) || radioTracks.length > 0;
 
@@ -57,7 +57,7 @@ export function ShellLayout({ children }: { children: React.ReactNode }) {
 
       {/* ── Tap-to-Play prompt ── */}
       <AnimatePresence>
-        {needsGesture && !isSyncedRadio && (
+        {needsGesture && !isPlaying && (
           <motion.button
             key="tap-to-play"
             initial={{ opacity: 0, y: 30 }}

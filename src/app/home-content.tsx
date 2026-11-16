@@ -3,6 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useLanguage } from "@/contexts/language-context";
+import { useAudio } from "@/contexts/audio-context";
 
 interface Props {
   books: Array<{ _id: string; title: string }>;
@@ -11,6 +12,7 @@ interface Props {
 
 export function HomeContent({ books, tracks }: Props) {
   const { tr } = useLanguage();
+  const { isPlaying, toggleRadio } = useAudio();
 
   return (
     <div className="max-w-6xl mx-auto px-4 pt-6 md:pt-14 pb-player">
@@ -56,6 +58,9 @@ export function HomeContent({ books, tracks }: Props) {
           <div className="flex flex-col sm:flex-row gap-3 items-center md:items-start">
             <Link
               href="/listen"
+              onClick={() => {
+                if (!isPlaying) toggleRadio();
+              }}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-2xl bg-saffron text-white px-6 py-3.5 font-sans font-semibold shadow-glow-sm hover:bg-saffron-dim transition-colors text-base"
             >
               {tr("home.startListening")}

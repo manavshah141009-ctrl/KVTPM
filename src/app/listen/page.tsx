@@ -155,8 +155,6 @@ export default function ListenPage() {
             >
               {isSyncedRadio && isPlaying
                 ? tr("listen.pause")
-                : isSyncedRadio
-                ? tr("listen.syncing")
                 : tr("listen.tuneIn")}
             </button>
           </div>
